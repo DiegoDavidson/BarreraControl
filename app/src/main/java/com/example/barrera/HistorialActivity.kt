@@ -14,6 +14,7 @@ import android.widget.TextView
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -37,7 +38,7 @@ class HistorialActivity : ActividadSegura() {
         registro = FirebaseFirestore.getInstance().collection("eventos")
             .orderBy("hora", Query.Direction.DESCENDING)
             .limit(50)
-            .addSnapshotListener { datos, _ ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { datos, _ ->
                 adaptador.clear()
                 adaptador.addAll(datos?.documents ?: emptyList())
                 vacio.visibility = if (adaptador.isEmpty) View.VISIBLE else View.GONE
@@ -62,6 +63,8 @@ class HistorialActivity : ActividadSegura() {
             fila.findViewById<TextView>(R.id.tvQuien).text = doc.getString("usuario")
             fila.findViewById<TextView>(R.id.tvHora).text =
                 doc.getTimestamp("hora")?.toDate()?.let { formato.format(it) } ?: "..."
+            // Evento guardado solo en el celular: se sube cuando vuelva internet
+            if (doc.metadata.hasPendingWrites()) fila.findViewById<TextView>(R.id.tvHora).append("\n⏳")
 
             val (color, icono) = when {
                 tipo.startsWith("Entrada") -> "#1F7A4D" to R.drawable.ic_ev_entrada   // verde: acceso autorizado
