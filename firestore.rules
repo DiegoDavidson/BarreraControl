@@ -48,7 +48,10 @@ service cloud.firestore {
         && request.resource.data.tipo.size() <= 50
         && request.resource.data.usuario is string
         && request.resource.data.usuario.size() <= 100
-        && request.resource.data.hora == request.time;
+        // hora del servidor, o una hora pasada (eventos que el Arduino guardó sin conexión)
+        && (request.resource.data.hora == request.time
+            || (request.resource.data.hora is timestamp
+                && request.resource.data.hora < request.time));
 
       allow update, delete: if false;
     }
