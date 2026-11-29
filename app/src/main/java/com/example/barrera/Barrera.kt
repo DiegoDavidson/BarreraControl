@@ -10,10 +10,11 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import java.util.Date
 import java.util.UUID
 
 // Mientras no llegue el lector RC522 esto va en true: la app puede simular
@@ -27,6 +28,9 @@ const val MAC_HC05 = "9C:F4:90:10:AD:31"
 // Conexión Bluetooth de bajo consumo (BLE) con el módulo del Arduino.
 // El módulo solo se conecta por BLE (por eso no aparece en los Ajustes de Bluetooth).
 // El Arduino es quien manda: la app solo envía órdenes y reacciona a sus mensajes.
+// Clave compartida con el Arduino: firma cada línea para detectar mensajes alterados o falsos
+private const val CLAVE = "barrera-ti3042" // ponytail: clave fija en la app; con más tiempo, derivarla por sesión
+
 @SuppressLint("MissingPermission") // el permiso BLUETOOTH_CONNECT se pide en ConexionActivity
 @Suppress("DEPRECATION")
 object Barrera {
@@ -40,6 +44,22 @@ object Barrera {
     private val UUID_NOTIFICACIONES = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     private val handler = Handler(Looper.getMainLooper())
+
+    // Firma de 16 bits (FNV-1a con la clave por delante). Es la misma función que usa el Arduino.
+    private fun firma(texto: String): String {
+        var h = 0x811C9DC5.toInt()
+        for (b in (CLAVE + texto).toByteArray()) h = (h xor (b.toInt() and 0xFF)) * 16777619
+        return "%04X".format((h xor (h ushr 16)) and 0xFFFF)
+    }
+
+    // Cada 2 s avisa al Arduino que la app sigue conectada (él guarda eventos si deja de oírla)
+    private val latido = object : Runnable {
+        override fun run() {
+            if (!conectado) return
+            enviar("PING")
+            handler.postDelayed(this, 2000)
+        }
+    }
 
     private var contexto: Context? = null
     private var dispositivo: BluetoothDevice? = null
@@ -212,6 +232,8 @@ object Barrera {
         alTerminarConexion?.invoke(true)
         alTerminarConexion = null
         enviar("ESTADO") // pregunta cómo está la barrera
+        handler.removeCallbacks(latido)
+        handler.postDelayed(latido, 2000)
 
         // Si en 3 segundos el Arduino no contestó nada, se avisa en pantalla
         handler.postDelayed({
@@ -274,8 +296,7 @@ object Barrera {
 
     fun enviar(comando: String) {
         if (!conectado) return
-        Log.d("Barrera", "Comando enviado: $comando")
-        cola.addLast("$comando\n")
+        cola.addLast("$comando*${firma(comando)}\n")
         escribirSiguiente()
     }
 
@@ -310,14 +331,18 @@ object Barrera {
 
     // Va juntando los pedazos hasta tener una línea completa (termina en \n)
     private fun recibirTexto(texto: String) {
-        llegoAlgo = true
         recibido.append(texto)
         while (true) {
             val fin = recibido.indexOf("\n")
             if (fin < 0) break
             val linea = recibido.substring(0, fin).trim()
             recibido.delete(0, fin + 1)
-            if (linea.isNotEmpty()) procesar(linea)
+            if (linea.isEmpty()) continue
+            // Solo se acepta la línea si la firma coincide; si no, se descarta (dato corrupto o falso)
+            val p = linea.lastIndexOf('*')
+            if (p < 0 || linea.substring(p + 1) != firma(linea.substring(0, p))) continue
+            llegoAlgo = true
+            procesar(linea.substring(0, p))
         }
     }
 
@@ -346,10 +371,19 @@ object Barrera {
 
     // ---------- Mensajes del Arduino ----------
 
-    private fun procesar(msg: String) {
-        Log.d("Barrera", "Mensaje recibido: $msg")
-
+    // edad = segundos desde que ocurrió (solo > 0 en eventos que el Arduino guardó sin conexión)
+    private fun procesar(msg: String, edad: Int = 0) {
         when {
+            // Evento guardado por el Arduino mientras no había app: PEND:<segundos>:<mensaje>
+            msg.startsWith("PEND:") -> {
+                val resto = msg.substring(5)
+                val i = resto.indexOf(':')
+                if (i > 0) procesar(resto.substring(i + 1), resto.substring(0, i).toIntOrNull() ?: 0)
+            }
+
+            // Pasaron una tarjeta sin app: no se pudo validar, la barrera no abrió
+            msg.startsWith("SIN_APP:") -> registrar("Acceso denegado", "Tarjeta ${msg.substring(8)} (sin conexión)", edad)
+
             msg.startsWith("DIST:") -> {
                 distanciaCm = msg.substring(5).toIntOrNull() ?: 0
                 alCambiarDistancia?.invoke()
@@ -371,15 +405,15 @@ object Barrera {
                 estado.set(mapOf("abierta" to true))
                 // ABIERTA:TARJETA ya quedó registrada como "Entrada autorizada"
                 if (msg == "ABIERTA:APP") {
-                    registrar("Apertura manual", nombreUsuario())
+                    registrar("Apertura manual", nombreUsuario(), edad)
                     alCambiarSituacion?.invoke("")
                 }
             }
 
             msg.startsWith("CERRADA:") -> {
                 estado.set(mapOf("abierta" to false))
-                if (msg == "CERRADA:APP") registrar("Cierre manual", nombreUsuario())
-                if (msg == "CERRADA:AUTO") registrar("Cierre automático", "Barrera")
+                if (msg == "CERRADA:APP") registrar("Cierre manual", nombreUsuario(), edad)
+                if (msg == "CERRADA:AUTO") registrar("Cierre automático", "Barrera", edad)
                 alCambiarSituacion?.invoke("")
             }
 
@@ -416,14 +450,11 @@ object Barrera {
             }
     }
 
-    private fun registrar(tipo: String, quien: String) {
-        db.collection("eventos").add(
-            mapOf(
-                "tipo" to tipo,
-                "usuario" to quien,
-                "hora" to FieldValue.serverTimestamp()
-            )
-        )
+    // Firestore guarda los eventos en el celular si no hay internet y los sube solo al volver la red
+    private fun registrar(tipo: String, quien: String, edad: Int = 0) {
+        val hora = if (edad > 0) Timestamp(Date(System.currentTimeMillis() - edad * 1000L))
+        else FieldValue.serverTimestamp()
+        db.collection("eventos").add(mapOf("tipo" to tipo, "usuario" to quien, "hora" to hora))
     }
 
     private fun nombreUsuario(): String {

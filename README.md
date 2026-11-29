@@ -35,6 +35,7 @@ Si se corta la conexión, la app muestra "Reconectando..." y reintenta cada 3 s 
 | `DENEGADO` | Respuesta a `TARJETA:<uid>` cuando la tarjeta no es válida |
 | `ESTADO` | Pide el estado actual (se manda al conectar) |
 | `LEER_TARJETA` | Modo registro: la próxima tarjeta leída se devuelve como `UID:<uid>` |
+| `PING` | Latido cada 2 s: avisa al Arduino que la app sigue conectada |
 | `SIMULAR:<uid>` | Solo mientras no esté el RC522: el Arduino lo trata como si el lector hubiera leído esa tarjeta |
 
 ### Arduino → App
@@ -51,6 +52,11 @@ Si se corta la conexión, la app muestra "Reconectando..." y reintenta cada 3 s 
 | `CERRADA:<APP\|AUTO>` | Se cerró, con el motivo |
 | `NO_SE_PUEDE_CERRAR` | Se rechazó `CERRAR` porque hay un auto |
 | `COMANDO_INVALIDO` | El Arduino no entendió el comando |
+| `DIST:<cm>` | Distancia del sensor (solo si cambió más de 2 cm o cada 5 s) |
+| `SIN_APP:<uid>` | Pasaron una tarjeta sin app: no se pudo validar, no abrió (se guarda) |
+| `PEND:<seg>:<mensaje>` | Evento guardado por el Arduino mientras no había app; `<seg>` = hace cuántos segundos ocurrió |
+
+**Integridad y autenticidad:** toda línea, en ambos sentidos, viaja como `MENSAJE*HHHH`, donde `HHHH` es una firma de 16 bits (FNV-1a con clave compartida). Quien recibe recalcula la firma y descarta la línea si no coincide (dato corrupto o falso).
 
 Los UID tienen el formato `XX XX XX XX` (hexadecimal en mayúsculas, separado por espacios).
 
@@ -84,14 +90,34 @@ En ambos casos el UID vuelve a la app como `TARJETA:<uid>`, igual que lo haría 
 - Firebase Authentication y Cloud Firestore
 - Bluetooth BLE con `BluetoothGatt`
 
-## Seguridad (ISO 27400)
+## Seguridad (ISO 27001/27002/27400)
 
-- Credenciales gestionadas por Firebase Auth
-- Reglas de Firestore (`firestore.rules`): solo usuarios con sesión, historial no modificable
+- Credenciales gestionadas por Firebase Auth; reglas de Firestore (`firestore.rules`): solo usuarios con sesión, historial no modificable
 - Conexión HTTPS/TLS con Firebase
-- Cierre de sesión por inactividad
-- Permisos: INTERNET y BLUETOOTH_CONNECT
-- Pendiente: cifrar o firmar los comandos Bluetooth
+- Bluetooth: cada mensaje lleva firma con clave compartida (integridad + autenticidad); mensajes con firma inválida se descartan
+- Datos personales: la app solo manda por Bluetooth comandos y UID de tarjetas; no se escriben UID ni comandos en el log del celular; nombres y correos solo viajan a Firebase por TLS
+- Cierre de sesión por inactividad (15 min), que también desconecta el Bluetooth
+- Permisos mínimos: INTERNET y BLUETOOTH_CONNECT (BLUETOOTH solo hasta Android 11)
+- Límites conocidos: la clave está fija en la app y en el sketch, la firma es de 16 bits y no cifra el contenido ni evita repetir un mensaje capturado (replay). Mejora: clave por sesión + contador
+
+## Falla de comunicación y continuidad operativa
+
+| Falla | Qué pasa |
+|---|---|
+| Se pierde el Bluetooth | La app muestra "Reconectando..." y reintenta cada 3 s; los botones de control quedan deshabilitados |
+| El Arduino deja de oír la app (6 s sin `PING`) | La barrera sigue funcionando sola: cierra a los 3 s sin auto y nunca cierra sobre un auto. Una tarjeta sin app **no abre** (no se puede validar) y queda anotada |
+| Eventos mientras no hay app | El Arduino guarda hasta 6 (apertura, cierre, tarjeta sin app) y los manda como `PEND` al reconectar; la app los registra con la hora real en que ocurrieron |
+| Sin internet en el celular | Firestore guarda los eventos en el teléfono y los sube solo al volver la red; en el historial aparecen con ⏳ hasta sincronizar |
+| Otro celular | Entra en modo solo lectura y ve el estado por Firestore |
+
+## Consumo de energía
+
+- Arduino: sin `delay()` (mide el sensor cada 100 ms y atiende el Bluetooth siempre), el servo solo se alimenta mientras se mueve, y `DIST` solo se manda si cambió o cada 5 s
+- App: los avisos del sensor y de conexión solo se procesan con la pantalla visible; BLE ya es de bajo consumo y el latido es de una línea cada 2 s
+
+## Compatibilidad
+
+`minSdk 24` (Android 7) hasta `targetSdk 37`. El permiso `BLUETOOTH_CONNECT` se pide solo en Android 12+; en versiones anteriores basta `BLUETOOTH`. Se conecta por MAC sin escanear, así que no requiere permiso de ubicación. Solo usa código Kotlin/Java (sin librerías nativas), por lo que corre igual en ARM y x86.
 
 ## Cómo ejecutar y probar
 
@@ -104,4 +130,6 @@ En ambos casos el UID vuelve a la app como `TARJETA:<uid>`, igual que lo haría 
 7. Sacar la mano: a los 3 s la barrera cierra y queda "Cierre automático".
 8. Abrir y cerrar desde la app; probar cerrar con la mano bajo la barrera.
 9. Apagar y encender el Arduino: la app se reconecta sola.
+   - Prueba de contingencia: con la app desconectada (ej. apagar el Bluetooth del celular) abrir y cerrar con la mano; al reconectar aparecen los eventos en el historial.
+   - Prueba de integridad: en el Monitor Serie las líneas sin firma válida salen como `[Descartado: firma invalida]`.
 10. En un segundo celular con otra cuenta, **Entrar sin conexión**: ve el estado en tiempo real con los botones deshabilitados.
