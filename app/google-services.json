@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "84531461960",
-    "project_id": "barreraandroid",
-    "storage_bucket": "barreraandroid.firebasestorage.app"
+    "project_number": "794028101737",
+    "project_id": "barreraandroid-1b048",
+    "storage_bucket": "barreraandroid-1b048.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:84531461960:android:cf9395488a357a04ec7d7d",
+        "mobilesdk_app_id": "1:794028101737:android:de694edcb55be2aeed52f8",
         "android_client_info": {
           "package_name": "com.example.barrera"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyBnHK_VQaFiyioTk803OBx6muCCwbjokOY"
+          "current_key": "AIzaSyCrbuUBG86gZeW04jBcmyFDYsVXRrjngHs"
         }
       ],
       "services": {
